@@ -1,8 +1,8 @@
 {
     "rewrites": [
         {
-            "source": "/api/:path*",
-            "destination": "https://monte-carlo-app-production.up.railway.app/api/:path*"
+            "source": "/url/:path*",
+            "destination": "https://api-production-d6251545.up.railway.app/:path*"
         }
     ]
 }

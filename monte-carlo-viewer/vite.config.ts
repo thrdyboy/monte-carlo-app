@@ -23,14 +23,6 @@ export default defineConfig(({ mode }) => {
               changeOrigin: true,
               rewrite: (path) => path.replace(/^\/url/, ''),
             },
-            '/api': {
-              target: backendOrigin,
-              changeOrigin: true,
-            },
-            '/v1': {
-              target: backendOrigin,
-              changeOrigin: true,
-            },
           }
         : undefined,
     },
