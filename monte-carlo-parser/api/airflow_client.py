@@ -1,15 +1,16 @@
-# api/airflow_client.py
 import os
-from typing import Any, Dict
+from typing import Mapping, Optional, Union
 
-import requests
 from fastapi import HTTPException
+import requests
 
 AIRFLOW_API_URL = os.environ.get("AIRFLOW_API_URL", "http://airflow-webserver:8080")
-DAG_ID = "monte_carlo_etl_pipeline"
+DAG_ID = os.environ.get("AIRFLOW_DAG_ID", "dag_full_pipeline")
+
+DagConfValue = Union[str, int, float, list[str], None]
 
 
-def _get_credentials() -> tuple:
+def _get_credentials() -> tuple[str, str]:
     """Read Airflow credentials from env. Fail loudly if missing."""
     user = os.environ.get("AIRFLOW_API_USER")
     password = os.environ.get("AIRFLOW_API_PASSWORD")
@@ -22,15 +23,17 @@ def _get_credentials() -> tuple:
     return user, password
 
 
-def trigger_dag(conf: Dict[str, Any]) -> Dict[str, Any]:
-    """Trigger the Monte Carlo DAG via Airflow's REST API.
-
-    Returns Airflow's response JSON, which includes `dag_run_id`.
-    """
+def trigger_dag(
+    conf: Mapping[str, DagConfValue],
+    dag_run_id: Optional[str] = None,
+) -> dict[str, object]:
+    """Trigger the Monte Carlo DAG via Airflow's REST API."""
     user, password = _get_credentials()
 
     url = f"{AIRFLOW_API_URL}/api/v1/dags/{DAG_ID}/dagRuns"
-    payload = {"conf": conf}
+    payload: dict[str, object] = {"conf": conf}
+    if dag_run_id:
+        payload["dag_run_id"] = dag_run_id
 
     try:
         resp = requests.post(
@@ -48,4 +51,5 @@ def trigger_dag(conf: Dict[str, Any]) -> Dict[str, Any]:
             detail=f"Airflow rejected the trigger ({resp.status_code}): {resp.text}",
         )
 
-    return resp.json()
+    body = resp.json()
+    return dict(body) if isinstance(body, dict) else {}

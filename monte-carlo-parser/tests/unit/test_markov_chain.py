@@ -1,8 +1,4 @@
-# tests/unit/test_markov_chain.py
-"""
-Unit tests for 5-state discrete Markov Chain forecasting (`src/etl/transform/markov_chain.py`)
-and pipeline routing (`forecast_method="markov"`).
-"""
+"""Unit tests for 5-state discrete Markov Chain forecasting (`elt/transforms/python/markov_chain.py`)."""
 import os
 import sys
 from unittest.mock import MagicMock
@@ -13,22 +9,18 @@ import pytest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
-from src.etl.transform.markov_chain import (
+from elt.transforms.python.markov_chain import (
     STATES,
     _build_markov_model,
     _classify_state,
     run_markov_chain,
     run_markov_chain_iterations,
 )
-from src.etl.transform.monte_carlo import (
+from elt.transforms.python.monte_carlo import (
     run_monte_carlo,
     run_monte_carlo_iterations,
 )
 
-
-# ==========================================
-# Fixtures
-# ==========================================
 
 @pytest.fixture
 def mock_config():
@@ -45,7 +37,6 @@ def mock_config():
 
 @pytest.fixture
 def df_hist():
-    """Hardcoded historical DataFrame: 6 years x 3 months with spread across 5 states."""
     df = pd.DataFrame(
         {
             "Jan": [10.0, 20.0, 50.0, 80.0, 120.0, 200.0],
@@ -57,10 +48,6 @@ def df_hist():
     df.index.name = "Tahun"
     return df
 
-
-# ==========================================
-# Markov Chain — State & Transition Model
-# ==========================================
 
 def test_classify_state_percentiles():
     assert _classify_state(5.0, 10.0, 30.0, 60.0, 100.0) == 0
@@ -83,10 +70,6 @@ def test_build_markov_model_structure(df_hist):
             assert len(model["pools"][m][s]) > 0
 
 
-# ==========================================
-# Markov Chain — Single & Iterations Output
-# ==========================================
-
 def test_run_markov_chain_single_matches_mc_keys(mock_config, df_hist):
     mk = run_markov_chain(df_hist, config=mock_config)
     mc = run_monte_carlo(df_hist, config=mock_config)
@@ -108,13 +91,12 @@ def test_run_markov_chain_iterations_exact_dict_structure(mock_config, df_hist):
     assert mk["df_pred_mean"].shape == (2, 3)
     assert mk["df_pred_std"].shape == (2, 3)
     assert mk["df_pred_sample"].shape == (2, 3)
-    assert mk["df_combined"].shape == (8, 3)  # 6 hist + 2 pred
+    assert mk["df_combined"].shape == (8, 3)
     assert len(mk["ts_pred_conn"]) == 1 + 2 * 3
     assert mk["transition_matrix"].shape == (5, 5)
     assert mk["p_ext_wet"].shape == (2, 3)
     assert mk["p_ext_dry"].shape == (2, 3)
 
-    # Verify Climatology Adjustment: seasonal mean of forecast matches historical climatology
     np.testing.assert_allclose(
         mk["df_pred_mean"].mean().values,
         df_hist.mean().values,
@@ -123,6 +105,8 @@ def test_run_markov_chain_iterations_exact_dict_structure(mock_config, df_hist):
 
     for metric_name in ("MAE", "RMSE", "MAPE"):
         assert isinstance(mk["metrics"][metric_name], float)
+    assert mk["metrics"]["MAE"] > 0.1
+    assert mk["metrics"]["RMSE"] > 0.1
 
 
 def test_run_markov_chain_iterations_deterministic(mock_config, df_hist):
@@ -134,7 +118,7 @@ def test_run_markov_chain_iterations_deterministic(mock_config, df_hist):
 
 
 def test_pipeline_invalid_forecast_method_raises(mock_config, tmp_path):
-    from src.pipeline import run_full_pipeline
+    from elt.pipeline import run_full_pipeline
 
     manual = {
         2020: {"Jan": 10.0, "Feb": 100.0, "Mar": 5.0},

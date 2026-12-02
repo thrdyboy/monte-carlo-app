@@ -2,10 +2,13 @@
 ---
 x-airflow-common:
   &airflow-common
-  build: .
-  image: monte-carlo-airflow:latest
+  build:
+    context: .
+    dockerfile: elt/Dockerfile
+  image: monte-carlo-airflow:0.1.0
   environment:
     &airflow-common-env
+    AIRFLOW_HOME: /app/airflow
     AIRFLOW__CORE__EXECUTOR: LocalExecutor
     AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_DB_USER}:${AIRFLOW_DB_PASSWORD}@postgres/${AIRFLOW_DB_NAME}
     AIRFLOW__CORE__FERNET_KEY: ''
@@ -13,21 +16,19 @@ x-airflow-common:
     AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
     AIRFLOW__API__AUTH_BACKENDS: 'airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session'
     AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: 'true'
-    PYTHONPATH: /opt/airflow
-    # ─── Injected into the container so Python can read them ───
+    PYTHONPATH: /app
     WAREHOUSE_DB_USER: ${WAREHOUSE_DB_USER}
     WAREHOUSE_DB_PASSWORD: ${WAREHOUSE_DB_PASSWORD}
     WAREHOUSE_DB_NAME: ${WAREHOUSE_DB_NAME}
     MINIO_ROOT_USER: ${MINIO_ROOT_USER}
     MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
   volumes:
-    - ./dags:/opt/airflow/dags
-    - airflow-logs:/opt/airflow/logs
-    - ./plugins:/opt/airflow/plugins
-    - ./src:/opt/airflow/src
-    - ./data:/opt/airflow/data
-    - ./requirements.txt:/opt/airflow/requirements.txt
-  user: "${AIRFLOW_UID:-50000}:0"
+    - ./elt/orchestration/dags:/app/airflow/dags
+    - airflow-logs:/app/airflow/logs
+    - ./elt/orchestration/plugins:/app/airflow/plugins
+    - ./elt/config/airflow:/app/airflow/config
+    - ./elt:/app/elt
+    - ./data:/app/data
   depends_on:
     postgres:
       condition: service_healthy
@@ -37,7 +38,6 @@ x-airflow-common:
       condition: service_healthy
 
 services:
-  # ─── Airflow metadata DB ───
   postgres:
     image: postgres:16
     environment:
@@ -53,7 +53,6 @@ services:
       start_period: 5s
     restart: always
 
-  # ─── Warehouse DB (your data) ───
   warehouse-postgres:
     image: postgres:16
     environment:
@@ -69,9 +68,9 @@ services:
       start_period: 5s
     restart: always
 
-  # ─── MinIO object storage ───
   minio:
-    image: minio/minio:latest
+    image: cgr.dev/chainguard/minio:latest
+    user: "0:0"
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER}
@@ -82,31 +81,43 @@ services:
     volumes:
       - minio-data:/data
     healthcheck:
-      test: ["CMD-SHELL", "mc ready local || exit 1"]
+      test: ["CMD", "/usr/bin/minio", "--version"]
       interval: 10s
       retries: 5
-      start_period: 10s
+      start_period: 5s
     restart: always
 
-  # ─── MinIO bucket initializer (runs once, exits) ───
   minio-init:
-    image: minio/mc:latest
+    image: cgr.dev/chainguard/minio-client:latest-dev
+    user: "0:0"
     depends_on:
       minio:
         condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://minio:9000 ${MINIO_ROOT_USER} ${MINIO_ROOT_PASSWORD};
-      mc mb --ignore-existing local/mc-parquet;
-      mc mb --ignore-existing local/mc-plots;
-      echo 'Buckets created.';
-      exit 0;
-      "
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"; do
+          echo "Waiting for MinIO..."
+          sleep 2
+        done
+        mc mb -p local/mc-parquet && mc mb -p local/mc-plots && mc mb -p local/raw && mc mb -p local/artifacts || true
+    restart: on-failure
 
-  # ─── Airflow webserver ───
   airflow-webserver:
     <<: *airflow-common
-    command: webserver
+    command: airflow webserver
+    depends_on:
+      postgres:
+        condition: service_healthy
+      warehouse-postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
     ports:
       - "8080:8080"
     healthcheck:
@@ -117,10 +128,18 @@ services:
       start_period: 30s
     restart: always
 
-  # ─── Airflow scheduler ───
   airflow-scheduler:
     <<: *airflow-common
-    command: scheduler
+    command: airflow scheduler
+    depends_on:
+      postgres:
+        condition: service_healthy
+      warehouse-postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://localhost:8974/health"]
       interval: 30s
@@ -129,7 +148,6 @@ services:
       start_period: 30s
     restart: always
 
-  # ─── Airflow init (runs once, exits) ───
   airflow-init:
     <<: *airflow-common
     entrypoint: /bin/bash
@@ -143,21 +161,19 @@ services:
           --lastname User \
           --role Admin \
           --email admin@example.com \
-          --password ${AIRFLOW_ADMIN_PASSWORD}
+          --password ${AIRFLOW_ADMIN_PASSWORD} || true
     environment:
       <<: *airflow-common-env
       _AIRFLOW_DB_MIGRATE: 'true'
       _AIRFLOW_WWW_USER_CREATE: 'true'
       _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USER}
       _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD}
-    user: "0:0"
-  
-  # ─── FastAPI service ───
+
   api:
     build:
       context: .
       dockerfile: api/Dockerfile
-    image: monte-carlo-api:latest
+    image: monte-carlo-api:0.1.0
     environment:
       WAREHOUSE_DB_USER: ${WAREHOUSE_DB_USER}
       WAREHOUSE_DB_PASSWORD: ${WAREHOUSE_DB_PASSWORD}
@@ -173,8 +189,14 @@ services:
       - "8000:8000"
     volumes:
       - ./api:/app/api
-      - ./src:/app/src
+      - ./elt:/app/elt
       - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
     depends_on:
       warehouse-postgres:
         condition: service_healthy

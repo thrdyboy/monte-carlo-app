@@ -1,7 +1,7 @@
 import type { RunMetrics } from "../types/api";
 
-function fmt(n: number | null | undefined, digits = 2) {
-    if (n == null) return "—";
+function fmt(n: number | null | undefined, digits = 4) {
+    if (n == null || !Number.isFinite(n)) return "—";
     return n.toLocaleString(undefined, {
         minimumFractionDigits: digits,
         maximumFractionDigits: digits,
@@ -17,16 +17,56 @@ export default function MetricsPanel({ metrics }: { metrics: RunMetrics | null }
         );
     }
 
-    const cards = [
-        { label: "MAE", value: fmt(metrics.mae), unit: "mm" },
-        { label: "RMSE", value: fmt(metrics.rmse), unit: "mm" },
-        { label: "MAPE", value: fmt(metrics.mape), unit: "%" },
-        { label: "Sims", value: metrics.num_simulations.toLocaleString() },
-        { label: "Horizon", value: `${metrics.forecast_years}y` },
-        { label: "CN", value: String(metrics.curve_number) },
-        { label: "Area", value: `${metrics.river_basin_area} km²` },
-        { label: "Scope", value: metrics.runoff_scope ?? "—" },
+    const isTma = metrics.forecast_method === "monte_carlo_tma";
+    const errUnit = isTma ? "m" : "mm";
+
+    type MetricCard = { label: string; value: string; unit?: string };
+
+    const baseCards: MetricCard[] = [
+        { label: "MAE", value: fmt(metrics.mae, 4), unit: errUnit },
+        { label: "RMSE", value: fmt(metrics.rmse, 4), unit: errUnit },
+        { label: "MAPE", value: fmt(metrics.mape, 2), unit: "%" },
+        {
+            label: "Sims",
+            value:
+                metrics.num_simulations != null
+                    ? metrics.num_simulations.toLocaleString()
+                    : "—",
+        },
+        {
+            label: "Horizon",
+            value:
+                metrics.forecast_years != null
+                    ? `${metrics.forecast_years}y`
+                    : "—",
+        },
+        {
+            label: "Seed",
+            value:
+                metrics.random_seed != null
+                    ? String(metrics.random_seed)
+                    : "—",
+        },
     ];
+
+    const runoffOnlyCards: MetricCard[] = [
+        {
+            label: "CN",
+            value:
+                metrics.curve_number != null
+                    ? String(metrics.curve_number)
+                    : "—",
+        },
+        {
+            label: "Area",
+            value:
+                metrics.river_basin_area != null
+                    ? `${metrics.river_basin_area} km²`
+                    : "—",
+        },
+    ];
+
+    const cards = isTma ? baseCards : [...baseCards, ...runoffOnlyCards];
 
     return (
         <div className="bg-white border border-slate-200 rounded-xl p-5">
@@ -50,7 +90,7 @@ export default function MetricsPanel({ metrics }: { metrics: RunMetrics | null }
                         </div>
                         <div className="text-lg font-semibold text-slate-800">
                             {c.value}
-                            {c.unit && (
+                            {c.unit && c.value !== "—" && (
                                 <span className="text-xs font-normal text-slate-500 ml-1">
                                     {c.unit}
                                 </span>

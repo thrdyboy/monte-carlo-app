@@ -67,7 +67,7 @@ function TableBody({ table }: { table: TablePreview }) {
                     className="text-indigo-600 hover:text-indigo-800"
                     download
                 >
-                    download .parquet
+                    download .xlsx
                 </a>
             </div>
 

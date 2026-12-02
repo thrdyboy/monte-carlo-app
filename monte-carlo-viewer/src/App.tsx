@@ -3,12 +3,14 @@ import NewRunPanel from "./components/NewRunPanel";
 import MetricsPanel from "./components/MetricsPanel";
 import PlotsGallery from "./components/PlotsGallery";
 import TablesPreview from "./components/TablesPreview";
+import TmaSummaryPanel from "./components/TmaSummaryPanel";
 import { ToastHost, pushToast } from "./components/Toast";
 import {
-    getLatestMetrics,
+    getForecastBundle,
     getLatestPlots,
-    getLatestTables,
+    getTmaSummary,
     downloadLatestExcel,
+    downloadLatestDocx,
     toApiError,
 } from "./services/api";
 import type {
@@ -17,13 +19,15 @@ import type {
     LatestPlotsResponse,
     LatestTablesResponse,
     RunTriggeredResponse,
+    TmaSummaryResponse,
 } from "./types/api";
 
 type Tab = "run" | "results";
 
 const METHOD_OPTIONS: { value: ForecastMethod; label: string }[] = [
-    { value: "monte_carlo", label: "Monte Carlo" },
-    { value: "markov", label: "Markov Chain" },
+    { value: "monte_carlo_runoff", label: "Monte Carlo (Runoff)" },
+    { value: "markov_runoff", label: "Markov Chain (Runoff)" },
+    { value: "monte_carlo_tma", label: "Monte Carlo (TMA)" },
 ];
 
 export default function App() {
@@ -32,9 +36,11 @@ export default function App() {
     const [metrics, setMetrics] = useState<RunMetrics | null>(null)
     const [plots, setPlots] = useState<LatestPlotsResponse | null>(null)
     const [tables, setTables] = useState<LatestTablesResponse | null>(null)
+    const [tmaSummary, setTmaSummary] = useState<TmaSummaryResponse | null>(null)
     const [loading, setLoading] = useState(true)
     const [downloading, setDownloading] = useState(false)
-    const [method, setMethod] = useState<ForecastMethod>("monte_carlo")
+    const [downloadingDocx, setDownloadingDocx] = useState(false)
+    const [method, setMethod] = useState<ForecastMethod>("monte_carlo_runoff")
 
     // Refs so delayed refreshes (setTimeout) always use the *current* method,
     // and so a slow response for an old method can't overwrite a newer one.
@@ -46,23 +52,31 @@ export default function App() {
     const load = useCallback(async () => {
         const m = methodRef.current;
         const requestId = ++requestIdRef.current;
-        // allSettled: a 404 for one endpoint (e.g. no Markov runs yet)
-        // must clear that panel instead of leaving the other method's data.
-        const [mr, pr, tr] = await Promise.allSettled([
-            getLatestMetrics(m),
-            getLatestPlots(m),
-            getLatestTables(50, m),
-        ]);
-        if (requestId !== requestIdRef.current) return; // stale response
+        try {
+            const bundle = await getForecastBundle(m, 200);
+            const [plotsRes, summaryRes] = await Promise.all([
+                getLatestPlots(m, bundle.run_id).catch(() => null),
+                m === "monte_carlo_tma"
+                    ? getTmaSummary(bundle.run_id).catch(() => null)
+                    : Promise.resolve(null),
+            ]);
+            if (requestId !== requestIdRef.current) return; // stale response
 
-        setMetrics(mr.status === "fulfilled" ? mr.value : null);
-        setPlots(pr.status === "fulfilled" ? pr.value : null);
-        setTables(tr.status === "fulfilled" ? tr.value : null);
-        setLoading(false);
-
-        const failed = [mr, pr, tr].find((r) => r.status === "rejected");
-        if (failed && failed.status === "rejected") {
-            pushToast("error", toApiError(failed.reason).message);
+            setMetrics(bundle.metrics);
+            setTables(bundle.tables);
+            setPlots(plotsRes);
+            setTmaSummary(summaryRes);
+        } catch (err) {
+            if (requestId !== requestIdRef.current) return;
+            setMetrics(null);
+            setTables(null);
+            setPlots(null);
+            setTmaSummary(null);
+            pushToast("error", toApiError(err).message);
+        } finally {
+            if (requestId === requestIdRef.current) {
+                setLoading(false);
+            }
         }
     }, []);
 
@@ -83,29 +97,42 @@ export default function App() {
     };
 
     const handleTriggered = async (res: RunTriggeredResponse) => {
-        // A run was just queued — wait a moment, then refresh
-        // (Airflow needs a few seconds to actually finish the DAG)
         const triggered = res.conf?.forecast_method;
-        if (triggered === "monte_carlo" || triggered === "markov") {
-            // show results for the method just run
+        if (
+            triggered === "monte_carlo_runoff" ||
+            triggered === "markov_runoff" ||
+            triggered === "monte_carlo_tma"
+        ) {
             methodRef.current = triggered;
             setMethod(triggered);
         }
         setTab("results");
-        setTimeout(refresh, 3000);
-        setTimeout(refresh, 10000);
-        setTimeout(refresh, 25000);
+        setTimeout(refresh, 5000);
+        setTimeout(refresh, 15000);
+        setTimeout(refresh, 30000);
     };
 
     const handleDownloadExcel = async () => {
         setDownloading(true);
         try {
-            await downloadLatestExcel(undefined, method);
+            await downloadLatestExcel(method, metrics?.run_id);
             pushToast("success", "Excel report downloaded.");
         } catch (err) {
             pushToast("error", toApiError(err).message);
         } finally {
             setDownloading(false);
+        }
+    };
+
+    const handleDownloadDocx = async () => {
+        setDownloadingDocx(true);
+        try {
+            await downloadLatestDocx(method, metrics?.run_id);
+            pushToast("success", "Word analysis report (.docx) downloaded.");
+        } catch (err) {
+            pushToast("error", toApiError(err).message);
+        } finally {
+            setDownloadingDocx(false);
         }
     };
 
@@ -153,6 +180,15 @@ export default function App() {
                         >
                             {downloading ? "Preparing…" : "⬇ Download Excel"}
                         </button>
+                        {method === "monte_carlo_tma" && (
+                            <button
+                                onClick={handleDownloadDocx}
+                                disabled={downloadingDocx}
+                                className="text-sm px-3 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50"
+                            >
+                                {downloadingDocx ? "Preparing…" : "⬇ Download Word"}
+                            </button>
+                        )}
                     </div>
                 </div>
             </header>
@@ -238,6 +274,9 @@ export default function App() {
                         </div>
 
                         <MetricsPanel metrics={metrics} />
+                        {method === "monte_carlo_tma" && (
+                            <TmaSummaryPanel summary={tmaSummary} />
+                        )}
                         <PlotsGallery data={plots} />
                         <TablesPreview data={tables} />
                     </>

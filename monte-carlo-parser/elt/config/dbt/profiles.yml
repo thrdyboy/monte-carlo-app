@@ -1,0 +1,12 @@
+elt_project:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('WAREHOUSE_DB_HOST', 'warehouse-postgres') }}"
+      port: "{{ env_var('WAREHOUSE_DB_PORT', '5432') | as_number }}"
+      user: "{{ env_var('WAREHOUSE_DB_USER', 'postgres') }}"
+      pass: "{{ env_var('WAREHOUSE_DB_PASSWORD', '') }}"
+      dbname: "{{ env_var('WAREHOUSE_DB_NAME', 'warehouse') }}"
+      schema: marts
+      threads: 4

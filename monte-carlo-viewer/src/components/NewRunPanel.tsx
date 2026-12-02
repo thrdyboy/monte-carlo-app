@@ -1,12 +1,14 @@
 import { useMemo, useState } from "react";
 import {
-    triggerRunFromManual,
+    triggerRunFromManualRunoff,
+    triggerRunFromManualTma,
     triggerRunFromExcel,
     toApiError,
 } from "../services/api";
 import type {
     ForecastMethod,
     ManualRainfallData,
+    ManualTMARecord,
     RunoffScope,
     RunTriggeredResponse,
 } from "../types/api";
@@ -29,6 +31,14 @@ interface Row {
     months: Record<string, string>;
 }
 
+interface TmaRow {
+    Tahun: string;
+    Bulan_Nama: string;
+    Hari: string;
+    Waktu: string;
+    tma: string;
+}
+
 function emptyRow(year: number): Row {
     return {
         year: String(year),
@@ -36,12 +46,20 @@ function emptyRow(year: number): Row {
     };
 }
 
+function defaultTmaRows(): TmaRow[] {
+    return [
+        { Tahun: "2021", Bulan_Nama: "Jan", Hari: "1", Waktu: "06:00", tma: "6.20" },
+        { Tahun: "2021", Bulan_Nama: "Jan", Hari: "1", Waktu: "12:00", tma: "6.35" },
+        { Tahun: "2022", Bulan_Nama: "Jan", Hari: "1", Waktu: "06:00", tma: "7.10" },
+        { Tahun: "2023", Bulan_Nama: "Mar", Hari: "16", Waktu: "06:00", tma: "10.80" },
+        { Tahun: "2024", Bulan_Nama: "Mar", Hari: "16", Waktu: "12:00", tma: "11.50" },
+    ];
+}
+
 // ─────────────────────────────────────────────────────────────────────
 // Paste helpers
 // ─────────────────────────────────────────────────────────────────────
 
-/** Split pasted text into a 2D grid of strings. Handles tabs, multi-space,
- *  and normalizes line endings. Empty lines are dropped. */
 function parseTabular(text: string): string[][] {
     return text
         .replace(/\r/g, "")
@@ -58,15 +76,12 @@ function normalizeNumber(s: string): string {
     const lastDot = v.lastIndexOf(".");
 
     if (lastComma > lastDot) {
-        // Comma is decimal (Indonesian / European style)
         return v.replace(/\./g, "").replace(",", ".");
     }
     if (lastDot > lastComma) {
-        // Dot is decimal; comma is thousands separator
         return v.replace(/,/g, "");
     }
     if (lastComma >= 0) {
-        // Only commas present
         return v.replace(",", ".");
     }
     return v;
@@ -77,7 +92,6 @@ function looksLikeYear(s: string): boolean {
     return Number.isInteger(n) && n >= 1900 && n <= 2200;
 }
 
-
 interface Props {
     onTriggered: (res: RunTriggeredResponse) => void;
 }
@@ -85,16 +99,36 @@ interface Props {
 export default function NewRunPanel({ onTriggered }: Props) {
     const [mode, setMode] = useState<"manual" | "excel">("manual");
 
-    const [forecastYears, setForecastYears] = useState(10);
+    const [forecastYears, setForecastYears] = useState(5);
     const [numSimulations, setNumSimulations] = useState(1000);
+    const [randomSeed, setRandomSeed] = useState(42);
     const [curveNumber, setCurveNumber] = useState(75);
     const [riverBasinArea, setRiverBasinArea] = useState(58.87);
     const [runoffScope, setRunoffScope] = useState<RunoffScope>("forecast");
-    const [forecastMethod, setForecastMethod] = useState<ForecastMethod>("monte_carlo");
+    const [forecastMethod, setForecastMethod] =
+        useState<ForecastMethod>("monte_carlo_runoff");
 
-    const [rows, setRows] = useState<Row[]>([emptyRow(2020), emptyRow(2021), emptyRow(2022)]);
+    const handleMethodChange = (nextMethod: ForecastMethod) => {
+        setForecastMethod(nextMethod);
+        if (nextMethod === "monte_carlo_tma") {
+            setNumSimulations(3000);
+            setRandomSeed(2026);
+        } else {
+            setNumSimulations(1000);
+            setRandomSeed(42);
+        }
+    };
+
+    const [rows, setRows] = useState<Row[]>([
+        emptyRow(2020),
+        emptyRow(2021),
+        emptyRow(2022),
+    ]);
+    const [tmaRows, setTmaRows] = useState<TmaRow[]>(defaultTmaRows);
     const [file, setFile] = useState<File | null>(null);
     const [submitting, setSubmitting] = useState(false);
+
+    const isTma = forecastMethod === "monte_carlo_tma";
 
     const manualData: ManualRainfallData = useMemo(() => {
         const out: ManualRainfallData = {};
@@ -111,24 +145,65 @@ export default function NewRunPanel({ onTriggered }: Props) {
         return out;
     }, [rows]);
 
+    const manualTmaData: ManualTMARecord[] = useMemo(() => {
+        const out: ManualTMARecord[] = [];
+        for (const r of tmaRows) {
+            const tahun = parseInt(r.Tahun.trim(), 10);
+            const hari = parseInt(r.Hari.trim(), 10);
+            const tmaVal = parseFloat(normalizeNumber(r.tma));
+            if (
+                !Number.isFinite(tahun) ||
+                !Number.isFinite(hari) ||
+                !Number.isFinite(tmaVal) ||
+                !r.Bulan_Nama.trim()
+            ) {
+                continue;
+            }
+            out.push({
+                Tahun: tahun,
+                Bulan_Nama: r.Bulan_Nama.trim(),
+                Hari: hari,
+                Waktu: r.Waktu.trim() || "06:00",
+                "TMA (m)": tmaVal,
+            });
+        }
+        return out;
+    }, [tmaRows]);
+
     const handleRun = async () => {
         setSubmitting(true);
         try {
             let res: RunTriggeredResponse;
             if (mode === "manual") {
-                if (Object.keys(manualData).length === 0) {
-                    pushToast("error", "Add at least one year of manual data.");
-                    return;
+                if (forecastMethod === "monte_carlo_tma") {
+                    if (manualTmaData.length === 0) {
+                        pushToast("error", "Add at least one valid TMA row.");
+                        return;
+                    }
+                    res = await triggerRunFromManualTma({
+                        data: manualTmaData,
+                        forecast_years: forecastYears,
+                        num_simulations: numSimulations,
+                        random_seed: randomSeed,
+                        runoff_scope: runoffScope,
+                        forecast_method: "monte_carlo_tma",
+                    });
+                } else {
+                    if (Object.keys(manualData).length === 0) {
+                        pushToast("error", "Add at least one year of manual data.");
+                        return;
+                    }
+                    res = await triggerRunFromManualRunoff({
+                        data: manualData,
+                        forecast_years: forecastYears,
+                        num_simulations: numSimulations,
+                        random_seed: randomSeed,
+                        curve_number: curveNumber,
+                        river_basin_area: riverBasinArea,
+                        runoff_scope: runoffScope,
+                        forecast_method: forecastMethod,
+                    });
                 }
-                res = await triggerRunFromManual({
-                    data: manualData,
-                    forecast_years: forecastYears,
-                    num_simulations: numSimulations,
-                    curve_number: curveNumber,
-                    river_basin_area: riverBasinArea,
-                    runoff_scope: runoffScope,
-                    forecast_method: forecastMethod,
-                });
             } else {
                 if (!file) {
                     pushToast("error", "Choose an Excel file first.");
@@ -137,8 +212,9 @@ export default function NewRunPanel({ onTriggered }: Props) {
                 res = await triggerRunFromExcel(file, {
                     forecast_years: forecastYears,
                     num_simulations: numSimulations,
-                    curve_number: curveNumber,
-                    river_basin_area: riverBasinArea,
+                    random_seed: randomSeed,
+                    curve_number: isTma ? undefined : curveNumber,
+                    river_basin_area: isTma ? undefined : riverBasinArea,
                     runoff_scope: runoffScope,
                     forecast_method: forecastMethod,
                 });
@@ -176,17 +252,28 @@ export default function NewRunPanel({ onTriggered }: Props) {
                         <span className="text-slate-600 font-medium">Forecast Method</span>
                         <select
                             value={forecastMethod}
-                            onChange={(e) => setForecastMethod(e.target.value as ForecastMethod)}
+                            onChange={(e) =>
+                                handleMethodChange(e.target.value as ForecastMethod)
+                            }
                             className="border border-slate-300 rounded-md px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400"
                         >
-                            <option value="monte_carlo">Monte Carlo</option>
-                            <option value="markov">Markov Chain</option>
+                            <option value="monte_carlo_runoff">
+                                Monte Carlo (Runoff)
+                            </option>
+                            <option value="markov_runoff">
+                                Markov Chain (Runoff)
+                            </option>
+                            <option value="monte_carlo_tma">
+                                Monte Carlo (TMA)
+                            </option>
                         </select>
                     </label>
                     <label className="flex flex-col gap-1 text-sm">
                         <span className="text-slate-600 font-medium">Forecast years</span>
                         <input
-                            type="number" min={1} max={200}
+                            type="number"
+                            min={1}
+                            max={200}
                             value={forecastYears}
                             onChange={(e) => setForecastYears(Number(e.target.value))}
                             className="border border-slate-300 rounded-md px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400"
@@ -195,48 +282,88 @@ export default function NewRunPanel({ onTriggered }: Props) {
                     <label className="flex flex-col gap-1 text-sm">
                         <span className="text-slate-600 font-medium">Num simulations</span>
                         <input
-                            type="number" min={2} max={100000}
+                            type="number"
+                            min={2}
+                            max={100000}
                             value={numSimulations}
                             onChange={(e) => setNumSimulations(Number(e.target.value))}
                             className="border border-slate-300 rounded-md px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400"
                         />
                     </label>
                     <label className="flex flex-col gap-1 text-sm">
-                        <span className="text-slate-600 font-medium">Curve Number</span>
+                        <span className="text-slate-600 font-medium">Random seed</span>
                         <input
-                            type="number" min={1} max={99} step={1}
-                            value={curveNumber}
-                            onChange={(e) => setCurveNumber(Number(e.target.value))}
+                            type="number"
+                            min={0}
+                            max={999999}
+                            value={randomSeed}
+                            onChange={(e) => setRandomSeed(Number(e.target.value))}
                             className="border border-slate-300 rounded-md px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400"
                         />
                     </label>
-                    <label className="flex flex-col gap-1 text-sm">
-                        <span className="text-slate-600 font-medium">River basin area (km²)</span>
-                        <input
-                            type="number" min={0.0001} step={0.01}
-                            value={riverBasinArea}
-                            onChange={(e) => setRiverBasinArea(Number(e.target.value))}
-                            className="border border-slate-300 rounded-md px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                        />
-                    </label>
-                    <label className="flex flex-col gap-1 text-sm">
-                        <span className="text-slate-600 font-medium">Runoff scope</span>
-                        <select
-                            value={runoffScope}
-                            onChange={(e) => setRunoffScope(e.target.value as RunoffScope)}
-                            className="border border-slate-300 rounded-md px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                        >
-                            {RUNOFF_SCOPES.map((s) => (
-                                <option key={s} value={s}>{s}</option>
-                            ))}
-                        </select>
-                    </label>
+                    {!isTma && (
+                        <>
+                            <label className="flex flex-col gap-1 text-sm">
+                                <span className="text-slate-600 font-medium">
+                                    Curve Number
+                                </span>
+                                <input
+                                    type="number"
+                                    min={1}
+                                    max={99}
+                                    step={1}
+                                    value={curveNumber}
+                                    onChange={(e) =>
+                                        setCurveNumber(Number(e.target.value))
+                                    }
+                                    className="border border-slate-300 rounded-md px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                                />
+                            </label>
+                            <label className="flex flex-col gap-1 text-sm">
+                                <span className="text-slate-600 font-medium">
+                                    River basin area (km²)
+                                </span>
+                                <input
+                                    type="number"
+                                    min={0.0001}
+                                    step={0.01}
+                                    value={riverBasinArea}
+                                    onChange={(e) =>
+                                        setRiverBasinArea(Number(e.target.value))
+                                    }
+                                    className="border border-slate-300 rounded-md px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                                />
+                            </label>
+                            <label className="flex flex-col gap-1 text-sm">
+                                <span className="text-slate-600 font-medium">
+                                    Runoff scope
+                                </span>
+                                <select
+                                    value={runoffScope}
+                                    onChange={(e) =>
+                                        setRunoffScope(e.target.value as RunoffScope)
+                                    }
+                                    className="border border-slate-300 rounded-md px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                                >
+                                    {RUNOFF_SCOPES.map((s) => (
+                                        <option key={s} value={s}>
+                                            {s}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                        </>
+                    )}
                 </div>
 
                 {mode === "manual" ? (
-                    <ManualTable rows={rows} setRows={setRows} />
+                    isTma ? (
+                        <ManualTmaTable rows={tmaRows} setRows={setTmaRows} />
+                    ) : (
+                        <ManualTable rows={rows} setRows={setRows} />
+                    )
                 ) : (
-                    <ExcelDropzone file={file} setFile={setFile} />
+                    <ExcelDropzone file={file} setFile={setFile} isTma={isTma} />
                 )}
 
                 <div className="flex justify-end pt-2">
@@ -248,6 +375,115 @@ export default function NewRunPanel({ onTriggered }: Props) {
                         {submitting ? "Triggering…" : "Run Pipeline"}
                     </button>
                 </div>
+            </div>
+        </div>
+    );
+}
+
+function ManualTmaTable({
+    rows,
+    setRows,
+}: {
+    rows: TmaRow[];
+    setRows: (r: TmaRow[]) => void;
+}) {
+    const updateField = (i: number, field: keyof TmaRow, value: string) => {
+        const next = [...rows];
+        next[i] = { ...next[i], [field]: value };
+        setRows(next);
+    };
+
+    const addRow = () => {
+        setRows([
+            ...rows,
+            { Tahun: "2025", Bulan_Nama: "Jan", Hari: "1", Waktu: "06:00", tma: "" },
+        ]);
+    };
+
+    const removeRow = (i: number) => setRows(rows.filter((_, idx) => idx !== i));
+
+    return (
+        <div>
+            <div className="flex items-center justify-between mb-3">
+                <div>
+                    <h3 className="text-sm font-semibold text-slate-700">
+                        Historical TMA observations (m)
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                        Columns: Tahun, Bulan_Nama, Hari, Waktu, TMA (m)
+                    </p>
+                </div>
+                <button
+                    onClick={addRow}
+                    className="text-sm text-indigo-600 hover:text-indigo-800 font-medium"
+                >
+                    + Add row
+                </button>
+            </div>
+            <div className="overflow-x-auto border border-slate-200 rounded-lg max-h-96 overflow-y-auto">
+                <table className="min-w-full text-sm">
+                    <thead className="bg-slate-50 text-slate-600 sticky top-0">
+                        <tr>
+                            <th className="px-2 py-2 text-left font-medium">Tahun</th>
+                            <th className="px-2 py-2 text-left font-medium">Bulan</th>
+                            <th className="px-2 py-2 text-left font-medium">Hari</th>
+                            <th className="px-2 py-2 text-left font-medium">Waktu</th>
+                            <th className="px-2 py-2 text-left font-medium">TMA (m)</th>
+                            <th className="px-2 py-2" />
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {rows.map((r, i) => (
+                            <tr key={i} className="border-t border-slate-100">
+                                <td className="px-1 py-1">
+                                    <input
+                                        value={r.Tahun}
+                                        onChange={(e) => updateField(i, "Tahun", e.target.value)}
+                                        className="w-20 px-2 py-1 border border-slate-200 rounded"
+                                    />
+                                </td>
+                                <td className="px-1 py-1">
+                                    <input
+                                        value={r.Bulan_Nama}
+                                        onChange={(e) =>
+                                            updateField(i, "Bulan_Nama", e.target.value)
+                                        }
+                                        className="w-24 px-2 py-1 border border-slate-200 rounded"
+                                    />
+                                </td>
+                                <td className="px-1 py-1">
+                                    <input
+                                        value={r.Hari}
+                                        onChange={(e) => updateField(i, "Hari", e.target.value)}
+                                        className="w-16 px-2 py-1 border border-slate-200 rounded"
+                                    />
+                                </td>
+                                <td className="px-1 py-1">
+                                    <input
+                                        value={r.Waktu}
+                                        onChange={(e) => updateField(i, "Waktu", e.target.value)}
+                                        className="w-20 px-2 py-1 border border-slate-200 rounded"
+                                    />
+                                </td>
+                                <td className="px-1 py-1">
+                                    <input
+                                        value={r.tma}
+                                        onChange={(e) => updateField(i, "tma", e.target.value)}
+                                        className="w-24 px-2 py-1 border border-slate-200 rounded"
+                                    />
+                                </td>
+                                <td className="px-2 py-1 text-right">
+                                    <button
+                                        onClick={() => removeRow(i)}
+                                        className="text-rose-500 hover:text-rose-700 text-xs"
+                                    >
+                                        remove
+                                    </button>
+                                </td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
             </div>
         </div>
     );
@@ -270,13 +506,13 @@ function ManualTable({
         const next = [...rows];
         next[i] = { ...next[i], months: { ...next[i].months, [m]: v } };
         setRows(next);
-    }
+    };
 
     const addRow = () => {
         const last = rows[rows.length - 1];
         const yr = last ? parseInt(last.year, 10) + 1 : new Date().getFullYear();
         setRows([...rows, emptyRow(yr)]);
-    }
+    };
 
     const removeRow = (i: number) =>
         setRows(rows.filter((_, idx) => idx !== i));
@@ -285,7 +521,7 @@ function ManualTable({
         if (confirm("Clear all manual rows?")) {
             setRows([emptyRow(new Date().getFullYear())]);
         }
-    }
+    };
 
     const handlePaste = (
         e: React.ClipboardEvent<HTMLInputElement>,
@@ -298,7 +534,6 @@ function ManualTable({
         const grid = parseTabular(text);
         if (grid.length === 0) return;
 
-        // ── Single-cell paste → normalize in place, then let it land ──
         if (grid.length === 1 && grid[0].length === 1) {
             const raw = grid[0][0];
             const normalized = normalizeNumber(raw);
@@ -307,14 +542,11 @@ function ManualTable({
                 if (startCol === 0) updateYear(startRow, normalized);
                 else updateMonth(startRow, MONTHS[startCol - 1], normalized);
             }
-            // If nothing changed, default paste proceeds (fine)
             return;
         }
 
-        // ── Multi-cell paste → intercept and distribute ──
         e.preventDefault();
 
-        // Does this paste include a year column?
         let hasYearColumn = false;
         if (startCol === 0) {
             const firstCol = grid.map((r) => r[0]).filter((v) => v && v.trim());
@@ -323,29 +555,26 @@ function ManualTable({
             }
         }
 
-        // Expand rows if the paste needs more than currently exist
         const requiredRows = startRow + grid.length;
         const next = [...rows];
         while (next.length < requiredRows) {
             const prevYear =
                 next.length > 0
-                    ? parseInt(next[next.length - 1].year, 10) || new Date().getFullYear()
+                    ? parseInt(next[next.length - 1].year, 10) ||
+                      new Date().getFullYear()
                     : new Date().getFullYear();
             next.push(emptyRow(prevYear + 1));
         }
 
-        // Map paste columns to grid columns
         let pasteStartCol = 0;
         let uiStartCol = startCol;
         if (hasYearColumn) {
             pasteStartCol = 1;
             uiStartCol = 1;
         } else if (startCol === 0) {
-            // Pasted into the year column but no year-looking values → assume months from Jan
             uiStartCol = 1;
         }
 
-        // Fill the grid
         grid.forEach((values, r) => {
             const targetRow = startRow + r;
             if (targetRow >= next.length) return;
@@ -370,8 +599,8 @@ function ManualTable({
         pushToast(
             "success",
             `Pasted ${grid.length} row(s) × ${grid[0].length} column(s).`,
-        )
-    }
+        );
+    };
 
     return (
         <div>
@@ -433,7 +662,9 @@ function ManualTable({
                                             type="text"
                                             inputMode="decimal"
                                             value={row.months[m]}
-                                            onChange={(e) => updateMonth(i, m, e.target.value)}
+                                            onChange={(e) =>
+                                                updateMonth(i, m, e.target.value)
+                                            }
                                             onPaste={(e) => handlePaste(e, i, mi + 1)}
                                             className="w-20 px-2 py-1 border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-indigo-400"
                                         />
@@ -453,15 +684,17 @@ function ManualTable({
                 </table>
             </div>
         </div>
-    )
+    );
 }
 
 function ExcelDropzone({
     file,
     setFile,
+    isTma,
 }: {
     file: File | null;
     setFile: (f: File | null) => void;
+    isTma: boolean;
 }) {
     return (
         <label className="block border-2 border-dashed border-slate-300 hover:border-indigo-400 rounded-xl p-8 text-center cursor-pointer transition-colors">
@@ -476,8 +709,10 @@ function ExcelDropzone({
                 {file ? file.name : "Click to choose an Excel file"}
             </div>
             <div className="text-xs text-slate-400 mt-1">
-                Expected columns: Tahun, Jan, Feb, …, Des
+                {isTma
+                    ? "Expected columns: Tahun, Bulan_Nama, Hari, Waktu, TMA (m)"
+                    : "Expected columns: Tahun, Jan, Feb, …, Des"}
             </div>
         </label>
-    )
+    );
 }

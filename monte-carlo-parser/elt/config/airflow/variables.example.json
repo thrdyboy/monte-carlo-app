@@ -1,0 +1,8 @@
+{
+  "warehouse_conn_id": "warehouse_postgres",
+  "minio_conn_id": "minio_s3",
+  "raw_bucket": "raw",
+  "artifacts_bucket": "artifacts",
+  "default_forecast_years": 5,
+  "default_num_simulations": 1000
+}

@@ -1,15 +1,28 @@
-FROM apache/airflow:2.9.2-python3.11
+FROM mambaorg/micromamba:1.5.8
 
-USER airflow
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    libpq-dev \
+    curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /app/airflow/logs /app/airflow/plugins /app/airflow/dags /app/data \
+    && chown -R $MAMBA_USER:$MAMBA_USER /app
 
-# Install Python deps
-COPY requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir -r /tmp/requirements.txt
+USER $MAMBA_USER
 
-# Bake the DAGs and source code into the image
-COPY --chown=airflow:root dags            /opt/airflow/dags
-COPY --chown=airflow:root src             /opt/airflow/src
+COPY --chown=$MAMBA_USER:$MAMBA_USER environment.yml /tmp/environment.yml
+COPY --chown=$MAMBA_USER:$MAMBA_USER elt/environment.yml /tmp/elt-environment.yml
 
+RUN micromamba install -y -n base -f /tmp/environment.yml \
+    && micromamba install -y -n base -f /tmp/elt-environment.yml \
+    && micromamba clean --all --yes
 
-# Airflow expects these dirs to exist
-RUN mkdir -p /opt/airflow/logs /opt/airflow/plugins
+ARG MAMBA_DOCKERFILE_ACTIVATE=1
+ENV AIRFLOW_HOME=/app/airflow \
+    PATH="/opt/conda/bin:${PATH}" \
+    PYTHONPATH="/app"
+
+WORKDIR /app
+COPY --chown=$MAMBA_USER:$MAMBA_USER elt/orchestration/dags /app/airflow/dags
+COPY --chown=$MAMBA_USER:$MAMBA_USER elt /app/elt

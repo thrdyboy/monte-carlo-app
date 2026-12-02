@@ -1,4 +1,4 @@
 # Configuration
 .DS_store
-.vscode/
 .idea/
+monte-carlo-app.code-workspace

@@ -1,0 +1,5 @@
+land_use,soil_group,cn_ii
+forest,B,60
+agriculture,B,75
+residential,C,85
+impervious,D,98

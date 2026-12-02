@@ -1,19 +1,23 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 import os
 
-from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from api.routes import artifacts, latest, runs
+from api.routers import artifacts, forecast_runoff, forecast_tma, runs
+
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
-    """Run on startup: make sure warehouse tables exist."""
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Run on startup: make sure warehouse tables exist if ELT loader is accessible."""
+    _ = app
     try:
-        from src.etl.load.load_to_postgres import (
+        from elt.ingestion.loaders.postgres_loader import (
             ensure_artifacts_table,
             ensure_run_metrics_table,
         )
+
         ensure_artifacts_table()
         ensure_run_metrics_table()
         print("[startup] warehouse tables ready")
@@ -21,19 +25,17 @@ async def lifespan(app: FastAPI):
         print(f"[startup] warning: could not ensure warehouse tables: {e}")
     yield
 
+
 app = FastAPI(
-    title="Monte Carlo ETL API",
-    description="Trigger the Monte Carlo + SCS-CN pipeline via Airflow",
+    title="Monte Carlo ELT API",
+    description="Read-only forecast & artifact API for the TMA / Runoff platform",
     version="0.1.0",
-    lifespan=lifespan
+    lifespan=lifespan,
 )
 
 
-def _get_allowed_origins() -> list:
-    """Read ALLOWED_ORIGINS (comma-separated) from env; fallback to ["*"].
-
-    Example: ALLOWED_ORIGINS="https://app.example.com,http://localhost:5173"
-    """
+def _get_allowed_origins() -> list[str]:
+    """Read ALLOWED_ORIGINS (comma-separated) from env; fallback to ["*"]."""
     raw = os.environ.get("ALLOWED_ORIGINS", "")
     origins = [o.strip() for o in raw.split(",") if o.strip()]
     return origins or ["*"]
@@ -48,27 +50,27 @@ app.add_middleware(
 )
 
 app.include_router(artifacts.router)
-app.include_router(latest.router)
 app.include_router(runs.router)
+app.include_router(forecast_tma.router)
+app.include_router(forecast_runoff.router)
 
-
-# ─────────────────────────────────────────────────────────────────────
-# Health & root
-# ─────────────────────────────────────────────────────────────────────
 
 @app.get("/health")
-def health():
+def health() -> dict[str, str]:
     return {"status": "OK"}
 
 
 @app.get("/")
-def root():
+def root() -> dict[str, object]:
     return {
         "service": "monte-carlo-api",
         "docs": "/docs",
         "health": "/health",
         "endpoints": {
-            "manual": "POST /api/runs/from-manual",
-            "excel":  "POST /api/runs/from-excel",
+            "manual_tma": "POST /api/runs/from-manual/tma",
+            "manual_runoff": "POST /api/runs/from-manual/runoff",
+            "excel": "POST /api/runs/from-excel",
+            "forecast_tma": "GET /v1/forecast/tma",
+            "forecast_runoff": "GET /v1/forecast/runoff",
         },
     }

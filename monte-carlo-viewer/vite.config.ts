@@ -3,25 +3,36 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), '');
 
-  const env = loadEnv(mode, process.cwd(), '')
-
-  console.log("Backend URL:", env.VITE_BACKEND_URL)
+  const backendOrigin = env.VITE_BACKEND_URL
+    ? new URL(env.VITE_BACKEND_URL).origin
+    : undefined;
 
   return {
     plugins: [
       react(),
-      tailwindcss()
+      tailwindcss(),
     ],
 
     server: {
-      proxy: {
-        '/api': {
-          target: env.VITE_BACKEND_URL as string,
-          changeOrigin: true,
-          rewrite: (path) => path.replace(/^\/api/, ''),
-        },
-      },
+      proxy: backendOrigin
+        ? {
+            '/url': {
+              target: backendOrigin as string,
+              changeOrigin: true,
+              rewrite: (path) => path.replace(/^\/url/, ''),
+            },
+            '/api': {
+              target: backendOrigin,
+              changeOrigin: true,
+            },
+            '/v1': {
+              target: backendOrigin,
+              changeOrigin: true,
+            },
+          }
+        : undefined,
     },
 
     define: {

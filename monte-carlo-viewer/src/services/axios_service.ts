@@ -2,7 +2,7 @@ import axios, { AxiosError } from "axios";
 import type { ApiError } from "../types/api";
 
 const axiosInstance = axios.create({
-    baseURL: "/api",
+    baseURL: '/url',
     withCredentials: true,
     timeout: 30_000
 })

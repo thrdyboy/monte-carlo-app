@@ -1,33 +1,45 @@
 // src/services/api.ts
 import axiosInstance from "./axios_service";
 import type {
-    RunTriggeredResponse,
-    ManualRunBody,
+    ApiError,
     ExcelRunFormOptions,
+    ForecastBundle,
     ForecastMethod,
-    RunMetrics,
+    ForecastRunoffRow,
+    ForecastTmaRow,
     LatestPlotsResponse,
     LatestTablesResponse,
-    ApiError,
+    ManualRunoffBody,
+    ManualTMABody,
+    RunMetrics,
+    RunTriggeredResponse,
+    TableRow,
+    TmaSummaryResponse,
 } from "../types/api";
 
 // ─────────────────────────────────────────────────────────────────────
-// 1. POST /api/runs/from-manual
+// 1. Trigger Pipeline Runs (POST /api/runs/*)
 // ─────────────────────────────────────────────────────────────────────
 
-export async function triggerRunFromManual(
-    body: ManualRunBody,
+export async function triggerRunFromManualRunoff(
+    body: ManualRunoffBody,
 ): Promise<RunTriggeredResponse> {
     const { data } = await axiosInstance.post<RunTriggeredResponse>(
-        "/runs/from-manual",
+        "/api/runs/from-manual/runoff",
         body,
     );
     return data;
 }
 
-// ─────────────────────────────────────────────────────────────────────
-// 2. POST /api/runs/from-excel
-// ─────────────────────────────────────────────────────────────────────
+export async function triggerRunFromManualTma(
+    body: ManualTMABody,
+): Promise<RunTriggeredResponse> {
+    const { data } = await axiosInstance.post<RunTriggeredResponse>(
+        "/api/runs/from-manual/tma",
+        body,
+    );
+    return data;
+}
 
 export async function triggerRunFromExcel(
     file: File,
@@ -36,8 +48,6 @@ export async function triggerRunFromExcel(
     const form = new FormData();
     form.append("file", file);
 
-    // Only append fields that are actually set.
-    // Do NOT set Content-Type — axios adds the multipart boundary automatically.
     if (options.forecast_years != null)
         form.append("forecast_years", String(options.forecast_years));
     if (options.num_simulations != null)
@@ -54,50 +64,195 @@ export async function triggerRunFromExcel(
         form.append("forecast_method", options.forecast_method);
 
     const { data } = await axiosInstance.post<RunTriggeredResponse>(
-        "/runs/from-excel",
+        "/api/runs/from-excel",
         form,
     );
     return data;
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// 3. GET /api/runs/metrics
-//    Returns an array, newest first. The latest entry is index [0].
+// 2. Read Forecast Data & Metrics (GET /v1/forecast/*)
 // ─────────────────────────────────────────────────────────────────────
 
-export async function listRunMetrics(limit = 50): Promise<RunMetrics[]> {
-    const { data } = await axiosInstance.get<RunMetrics[]>(
-        `/runs/metrics?limit=${limit}`,
-    );
-    return data;
-}
-
-/** Convenience: fetch the newest metrics row (optionally for one forecast
- *  method), or null if none exist. */
-export async function getLatestMetrics(
-    method?: ForecastMethod,
-): Promise<RunMetrics | null> {
-    if (!method) {
-        const rows = await listRunMetrics(1);
-        return rows.length > 0 ? rows[0] : null;
+function parseDetailsObject(
+    raw: string | Record<string, unknown> | null | undefined,
+): Record<string, unknown> | null {
+    if (!raw) return null;
+    if (typeof raw === "object") return raw;
+    try {
+        return JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+        // Fallback for Python single-quoted dict stringified by formatters
+        try {
+            const normalized = raw
+                .replace(/'/g, '"')
+                .replace(/\bNone\b/g, "null")
+                .replace(/\bTrue\b/g, "true")
+                .replace(/\bFalse\b/g, "false");
+            return JSON.parse(normalized) as Record<string, unknown>;
+        } catch {
+            return null;
+        }
     }
-    const rows = await listRunMetrics(500);
-    return rows.find((r) => r.forecast_method === method) ?? null;
+}
+
+function toTableRow(obj: Record<string, unknown>): TableRow {
+    const out: TableRow = {};
+    for (const [k, v] of Object.entries(obj)) {
+        if (
+            v === null ||
+            typeof v === "string" ||
+            typeof v === "number" ||
+            typeof v === "boolean"
+        ) {
+            out[k] = v;
+        } else if (v !== undefined) {
+            out[k] = JSON.stringify(v);
+        }
+    }
+    return out;
+}
+
+export async function getForecastBundle(
+    method: ForecastMethod,
+    limit = 200,
+): Promise<ForecastBundle> {
+    if (method === "monte_carlo_tma") {
+        const { data } = await axiosInstance.get<ForecastTmaRow[]>(
+            "/v1/forecast/tma",
+            { params: { limit } },
+        );
+        if (!data || data.length === 0) {
+            return { metrics: null, tables: null, run_id: null };
+        }
+        const first = data[0];
+        const latestRunId = first.run_id;
+        const latestRows = data.filter((r) => r.run_id === latestRunId);
+
+        const metrics: RunMetrics = {
+            run_id: latestRunId,
+            forecast_method: "monte_carlo_tma",
+            forecast_years: first.forecast_years,
+            num_simulations: first.num_simulations,
+            random_seed: first.random_seed,
+            curve_number: first.curve_number,
+            river_basin_area: first.river_basin_area,
+            mae: first.mae,
+            rmse: first.rmse,
+            mape: first.mape,
+            created_at: first.ingested_at,
+        };
+
+        const tableRows: TableRow[] = latestRows.map((r) => ({
+            Mean: r.Mean,
+            P05: r.P05,
+            P95: r.P95,
+            Max_Sim: r.Max_Sim,
+            ingested_at: r.ingested_at,
+        }));
+        const columns = ["Mean", "P05", "P95", "Max_Sim", "ingested_at"];
+
+        const tables: LatestTablesResponse = {
+            run_id: latestRunId,
+            count: 1,
+            tables: [
+                {
+                    id: 1,
+                    name: "forecast_tma_daily",
+                    size_bytes: 0,
+                    total_rows: tableRows.length,
+                    total_columns: columns.length,
+                    returned_rows: tableRows.length,
+                    columns,
+                    rows: tableRows,
+                    download_url: `/api/artifacts/excel?method=${method}`,
+                },
+            ],
+        };
+
+        return { metrics, tables, run_id: latestRunId };
+    }
+
+    const modelParam = method === "markov_runoff" ? "markov" : "mc";
+    const { data } = await axiosInstance.get<ForecastRunoffRow[]>(
+        "/v1/forecast/runoff",
+        { params: { model: modelParam, limit } },
+    );
+    if (!data || data.length === 0) {
+        return { metrics: null, tables: null, run_id: null };
+    }
+
+    const first = data[0];
+    const latestRunId = first.run_id;
+    const latestRows = data.filter((r) => r.run_id === latestRunId);
+
+    const metrics: RunMetrics = {
+        run_id: latestRunId,
+        forecast_method: method,
+        forecast_years: first.forecast_years,
+        num_simulations: first.num_simulations,
+        random_seed: first.random_seed,
+        curve_number: first.curve_number,
+        river_basin_area: first.river_basin_area,
+        mae: first.mae,
+        rmse: first.rmse,
+        mape: first.mape,
+        created_at: first.ingested_at,
+    };
+
+    const hiddenKeys = new Set(["run_id", "ingested_at"]);
+    const tableRows: TableRow[] = latestRows.map((row) => {
+        const parsed = parseDetailsObject(row.details);
+        const source = parsed ?? row;
+        const filtered: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(source)) {
+            if (!hiddenKeys.has(k)) {
+                filtered[k] = v;
+            }
+        }
+        return toTableRow(filtered);
+    });
+
+    const columns =
+        tableRows.length > 0 ? Object.keys(tableRows[0]) : [];
+
+    const tables: LatestTablesResponse = {
+        run_id: latestRunId,
+        count: 1,
+        tables: [
+            {
+                id: 1,
+                name:
+                    method === "markov_runoff"
+                        ? "markov_runoff_details"
+                        : "mc_runoff_details",
+                size_bytes: 0,
+                total_rows: tableRows.length,
+                total_columns: columns.length,
+                returned_rows: tableRows.length,
+                columns,
+                rows: tableRows,
+                download_url: `/api/artifacts/excel?method=${method}`,
+            },
+        ],
+    };
+
+    return { metrics, tables, run_id: latestRunId };
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// 4. GET /api/latest/plots
+// 3. GET /api/artifacts/plots
 // ─────────────────────────────────────────────────────────────────────
 
 export async function getLatestPlots(
-    method?: ForecastMethod,
-    runId?: string,
+    method: ForecastMethod,
+    runId?: string | null,
 ): Promise<LatestPlotsResponse> {
     const { data } = await axiosInstance.get<LatestPlotsResponse>(
-        "/latest/plots",
+        "/api/artifacts/plots",
         {
             params: {
-                ...(method ? { method } : {}),
+                method,
                 ...(runId ? { run_id: runId } : {}),
             },
         },
@@ -106,48 +261,24 @@ export async function getLatestPlots(
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// 5. GET /api/latest/tables
-// ─────────────────────────────────────────────────────────────────────
-
-export async function getLatestTables(
-    limit = 100,
-    method?: ForecastMethod,
-    runId?: string,
-): Promise<LatestTablesResponse> {
-    const { data } = await axiosInstance.get<LatestTablesResponse>(
-        "/latest/tables",
-        {
-            params: {
-                limit,
-                ...(method ? { method } : {}),
-                ...(runId ? { run_id: runId } : {}),
-            },
-        },
-    );
-    return data;
-}
-
-// ─────────────────────────────────────────────────────────────────────
-// 6. GET /api/latest/excel  (browser file download)
-//    Not JSON — the response is a binary .xlsx.
+// 4. GET /api/artifacts/excel (browser file download)
 // ─────────────────────────────────────────────────────────────────────
 
 export async function downloadLatestExcel(
-    runId?: string,
-    method?: ForecastMethod,
+    method: ForecastMethod,
+    runId?: string | null,
 ): Promise<void> {
-    const res = await axiosInstance.get("/latest/excel", {
+    const res = await axiosInstance.get("/api/artifacts/excel", {
         responseType: "blob",
         params: {
+            method,
             ...(runId ? { run_id: runId } : {}),
-            ...(method ? { method } : {}),
         },
     });
 
-    // Extract filename from Content-Disposition if present, else fallback.
     const cd = res.headers["content-disposition"] as string | undefined;
     const match = cd?.match(/filename="?([^"]+)"?/);
-    const filename = match?.[1] ?? `report_${Date.now()}.xlsx`;
+    const filename = match?.[1] ?? `${method}_results.xlsx`;
 
     const url = URL.createObjectURL(res.data);
     const a = document.createElement("a");
@@ -157,6 +288,45 @@ export async function downloadLatestExcel(
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+}
+
+export async function downloadLatestDocx(
+    method: ForecastMethod,
+    runId?: string | null,
+): Promise<void> {
+    const res = await axiosInstance.get("/api/artifacts/docx", {
+        responseType: "blob",
+        params: {
+            method,
+            ...(runId ? { run_id: runId } : {}),
+        },
+    });
+
+    const cd = res.headers["content-disposition"] as string | undefined;
+    const match = cd?.match(/filename="?([^"]+)"?/);
+    const filename =
+        match?.[1] ?? "Analisis_Prediksi_TMA_Bootstrap_MonteCarlo.docx";
+
+    const url = URL.createObjectURL(res.data);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+}
+
+export async function getTmaSummary(
+    runId?: string | null,
+): Promise<TmaSummaryResponse> {
+    const { data } = await axiosInstance.get<TmaSummaryResponse>(
+        "/api/artifacts/tma-summary",
+        {
+            params: runId ? { run_id: runId } : {},
+        },
+    );
+    return data;
 }
 
 // ─────────────────────────────────────────────────────────────────────

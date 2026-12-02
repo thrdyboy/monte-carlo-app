@@ -11,11 +11,7 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 *.egg-info/
-
-# ─── Node ───
-node_modules/
-dist/
-.vite/
+.mypy_cache/
 
 # ─── Airflow ───
 airflow-logs/
@@ -27,3 +23,10 @@ data/warehouse/
 # ─── OS junk ───
 .DS_Store
 Thumbs.db
+.vscode/
+.ruff_cache/
+
+# ─── Legacy ETL paths (prevent accidental regeneration) ───
+src/
+requirements.txt
+data/

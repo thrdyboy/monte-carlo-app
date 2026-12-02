@@ -1,0 +1,27 @@
+version: 2
+
+models:
+  - name: mart_forecast_tma
+    description: "Daily TMA Bootstrap Monte Carlo forecasts."
+    columns:
+      - name: run_id
+        tests:
+          - not_null
+  - name: mart_peak_annual
+    description: "Annual peak TMA forecasts aggregated per run_id."
+    columns:
+      - name: run_id
+        tests:
+          - not_null
+  - name: mart_forecast_runoff
+    description: "SCS-CN rainfall-runoff forecasts from Monte Carlo and Markov models."
+    columns:
+      - name: run_id
+        tests:
+          - not_null
+      - name: model_type
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['mc', 'markov']

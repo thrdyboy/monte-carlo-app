@@ -1,33 +1,29 @@
-# tests/unit/test_load.py
 import os
 import sys
-import pytest
+from unittest.mock import MagicMock, patch
+
 import pandas as pd
-from unittest.mock import patch, MagicMock
+import pytest
 
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
-from src.etl.load.plot_forecast import plot_forecast_time_series, plot_forecast_heatmap
-from src.etl.load.plot_runoff import (
-    plot_runoff_time_series,
-    plot_runoff_monthly_avg,
+from elt.transforms.python.plot_forecast import plot_forecast_heatmap, plot_forecast_time_series
+from elt.transforms.python.plot_runoff import (
     plot_runoff_discharge,
+    plot_runoff_monthly_avg,
+    plot_runoff_time_series,
     plot_runoff_yearly,
 )
 
-
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
-
-# ==========================================
-# Fixtures
-# ==========================================
 
 @pytest.fixture
 def mock_config():
     config = MagicMock()
     config.columns.months = ["Jan", "Feb", "Mar"]
-    config.columns.index = "Tahun"          # ← changed from "Year"
+    config.columns.index = "Tahun"
+    config.data.default_sheet_name = "Historical"
     return config
 
 
@@ -53,7 +49,7 @@ def forecast_result():
 @pytest.fixture
 def runoff_result():
     df_details = pd.DataFrame({
-        "Tahun": [2020, 2020, 2020, 2021, 2021, 2021],   # ← "Tahun"
+        "Tahun": [2020, 2020, 2020, 2021, 2021, 2021],
         "Bulan": ["Jan", "Feb", "Mar", "Jan", "Feb", "Mar"],
         "No_Bulan": [1, 2, 3, 1, 2, 3],
         "Curah_Hujan_mm": [100.0, 20.0, 5.0, 120.0, 25.0, 6.0],
@@ -64,7 +60,7 @@ def runoff_result():
     })
 
     rekap_tahunan = pd.DataFrame({
-        "Tahun": [2020, 2021],                            # ← "Tahun"
+        "Tahun": [2020, 2021],
         "Total_Hujan_mm": [125.0, 151.0],
         "Total_Runoff_mm": [41.5, 56.0],
         "Total_Volume_m3": [2.43e6, 3.26e6],
@@ -87,105 +83,77 @@ def runoff_result():
     }
 
 
-# ==========================================
-# Helpers
-# ==========================================
-
-def _assert_valid_png(path: str) -> None:
-    assert os.path.exists(path), f"PNG not created: {path}"
-    assert os.path.getsize(path) > 0, f"PNG is empty: {path}"
-    with open(path, "rb") as f:
-        assert f.read(8) == PNG_MAGIC, f"Not a valid PNG: {path}"
+def _assert_valid_png_bytes(data: bytes) -> None:
+    assert isinstance(data, bytes), f"Expected bytes, got {type(data)}"
+    assert len(data) > 0, "PNG bytes are empty"
+    assert data[:8] == PNG_MAGIC, "Not a valid PNG"
 
 
-# ==========================================
-# plot_forecast
-# ==========================================
-
-def test_plot_forecast_time_series_creates_png(forecast_result, tmp_path):
-    out = tmp_path / "mc_time_series.png"
-    returned = plot_forecast_time_series(forecast_result, str(out))
-    assert returned == str(out)
-    _assert_valid_png(str(out))
+def test_plot_forecast_time_series_creates_png(forecast_result):
+    returned = plot_forecast_time_series(forecast_result)
+    _assert_valid_png_bytes(returned)
 
 
-def test_plot_forecast_heatmap_creates_png(forecast_result, mock_config, tmp_path):
-    out = tmp_path / "mc_heatmap.png"
-    returned = plot_forecast_heatmap(forecast_result, str(out), config=mock_config)
-    assert returned == str(out)
-    _assert_valid_png(str(out))
+def test_plot_forecast_heatmap_creates_png(forecast_result, mock_config):
+    returned = plot_forecast_heatmap(forecast_result, config=mock_config)
+    _assert_valid_png_bytes(returned)
 
 
-@patch('src.etl.load.plot_forecast.load_config')
+@patch("elt.transforms.python.plot_forecast.load_config")
 def test_plot_forecast_heatmap_loads_config_when_missing(
-    mock_load_config, forecast_result, mock_config, tmp_path
+    mock_load_config, forecast_result, mock_config
 ):
     mock_load_config.return_value = mock_config
-    out = tmp_path / "mc_heatmap.png"
-    plot_forecast_heatmap(forecast_result, str(out))
+    returned = plot_forecast_heatmap(forecast_result)
     mock_load_config.assert_called_once()
-    _assert_valid_png(str(out))
+    _assert_valid_png_bytes(returned)
 
 
-def test_plot_forecast_heatmap_uses_configured_months(forecast_result, mock_config, tmp_path):
+def test_plot_forecast_heatmap_uses_configured_months(forecast_result, mock_config):
     forecast_result["df_pred"]["Extra"] = [99.0, 99.0]
-    out = tmp_path / "mc_heatmap.png"
-    plot_forecast_heatmap(forecast_result, str(out), config=mock_config)
-    _assert_valid_png(str(out))
+    returned = plot_forecast_heatmap(forecast_result, config=mock_config)
+    _assert_valid_png_bytes(returned)
 
 
-# ==========================================
-# plot_runoff
-# ==========================================
-
-def test_plot_runoff_time_series_creates_png(runoff_result, mock_config, tmp_path):
-    out = tmp_path / "runoff_time_series.png"
-    returned = plot_runoff_time_series(runoff_result, str(out), config=mock_config)
-    assert returned == str(out)
-    _assert_valid_png(str(out))
+def test_plot_runoff_time_series_creates_png(runoff_result, mock_config):
+    returned = plot_runoff_time_series(runoff_result, config=mock_config)
+    _assert_valid_png_bytes(returned)
 
 
-def test_plot_runoff_monthly_avg_creates_png(runoff_result, mock_config, tmp_path):
-    out = tmp_path / "runoff_monthly_avg.png"
-    returned = plot_runoff_monthly_avg(runoff_result, str(out), config=mock_config)
-    assert returned == str(out)
-    _assert_valid_png(str(out))
+def test_plot_runoff_monthly_avg_creates_png(runoff_result, mock_config):
+    returned = plot_runoff_monthly_avg(runoff_result, config=mock_config)
+    _assert_valid_png_bytes(returned)
 
 
-def test_plot_runoff_discharge_creates_png(runoff_result, mock_config, tmp_path):
-    out = tmp_path / "runoff_discharge.png"
-    returned = plot_runoff_discharge(runoff_result, str(out), config=mock_config)
-    assert returned == str(out)
-    _assert_valid_png(str(out))
+def test_plot_runoff_discharge_creates_png(runoff_result, mock_config):
+    returned = plot_runoff_discharge(runoff_result, config=mock_config)
+    _assert_valid_png_bytes(returned)
 
 
-def test_plot_runoff_yearly_creates_png(runoff_result, mock_config, tmp_path):
-    out = tmp_path / "runoff_yearly.png"
-    returned = plot_runoff_yearly(runoff_result, str(out), config=mock_config)
-    assert returned == str(out)
-    _assert_valid_png(str(out))
+def test_plot_runoff_yearly_creates_png(runoff_result, mock_config):
+    returned = plot_runoff_yearly(runoff_result, config=mock_config)
+    _assert_valid_png_bytes(returned)
 
 
-def test_runoff_time_series_handles_single_year(runoff_result, mock_config, tmp_path):
+def test_runoff_time_series_handles_single_year(runoff_result, mock_config):
     single_year = runoff_result.copy()
     single_year["df_details"] = runoff_result["df_details"][
         runoff_result["df_details"]["Tahun"] == 2020
     ].reset_index(drop=True)
 
-    out = tmp_path / "single_year.png"
-    plot_runoff_time_series(single_year, str(out), config=mock_config)
-    _assert_valid_png(str(out))
+    returned = plot_runoff_time_series(single_year, config=mock_config)
+    _assert_valid_png_bytes(returned)
 
 
-def test_all_plots_generate_together(forecast_result, runoff_result, mock_config, tmp_path):
+def test_all_plots_generate_together(forecast_result, runoff_result, mock_config):
     outputs = [
-        plot_forecast_time_series(forecast_result, str(tmp_path / "mc_ts.png")),
-        plot_forecast_heatmap(forecast_result, str(tmp_path / "mc_hm.png"), config=mock_config),
-        plot_runoff_time_series(runoff_result, str(tmp_path / "ro_ts.png"), config=mock_config),
-        plot_runoff_monthly_avg(runoff_result, str(tmp_path / "ro_avg.png"), config=mock_config),
-        plot_runoff_discharge(runoff_result, str(tmp_path / "ro_dis.png"), config=mock_config),
-        plot_runoff_yearly(runoff_result, str(tmp_path / "ro_year.png"), config=mock_config),
+        plot_forecast_time_series(forecast_result),
+        plot_forecast_heatmap(forecast_result, config=mock_config),
+        plot_runoff_time_series(runoff_result, config=mock_config),
+        plot_runoff_monthly_avg(runoff_result, config=mock_config),
+        plot_runoff_discharge(runoff_result, config=mock_config),
+        plot_runoff_yearly(runoff_result, config=mock_config),
     ]
     assert len(outputs) == 6
-    for p in outputs:
-        _assert_valid_png(p)
+    for data in outputs:
+        _assert_valid_png_bytes(data)
