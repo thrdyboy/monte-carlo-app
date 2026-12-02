@@ -26,3 +26,5 @@ ENV AIRFLOW_HOME=/app/airflow \
 WORKDIR /app
 COPY --chown=$MAMBA_USER:$MAMBA_USER elt/orchestration/dags /app/airflow/dags
 COPY --chown=$MAMBA_USER:$MAMBA_USER elt /app/elt
+
+RUN chown -R $MAMBA_USER:$MAMBA_USER /app/airflow/logs
