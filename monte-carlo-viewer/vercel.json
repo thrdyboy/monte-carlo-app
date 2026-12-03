@@ -1,7 +1,7 @@
 {
     "rewrites": [
         {
-            "source": "url/:path*",
+            "source": "/url/:path*",
             "destination": "https://api-production-d6251545.up.railway.app/:path*"
         }
     ]
