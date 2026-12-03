@@ -41,6 +41,12 @@ def _get_s3_client(config: Optional[ConfigProtocol] = None) -> S3ClientProtocol:
     endpoint = os.environ.get(
         "MINIO_ENDPOINT", resolved_config.minio.endpoint or "minio:9000"
     )
+
+    if endpoint.startswith("http://"):
+        endpoint = endpoint[7:]
+    elif endpoint.startswith("https://"):
+        endpoint = endpoint[8:]
+
     scheme = "https" if resolved_config.minio.secure else "http"
     client: S3ClientProtocol = boto3.client(
         "s3",
