@@ -6,7 +6,6 @@ const API_BASE = import.meta.env.VITE_BACKEND_URL as string || '';
 const axiosInstance = axios.create({
     baseURL: API_BASE,
     withCredentials: true,
-    timeout: 30_000
 })
 
 axiosInstance.interceptors.request.use(
