@@ -54,7 +54,7 @@ def get_s3_client() -> ApiS3ClientProtocol:
     secret = os.environ["MINIO_ROOT_PASSWORD"]
     client: ApiS3ClientProtocol = boto3.client(
         "s3",
-        endpoint_url=f"http://{endpoint}",
+        endpoint_url=endpoint,
         aws_access_key_id=access,
         aws_secret_access_key=secret,
         config=BotoConfig(signature_version="s3v4"),
