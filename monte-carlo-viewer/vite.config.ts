@@ -16,15 +16,13 @@ export default defineConfig(({ mode }) => {
     ],
 
     server: {
-      proxy: backendOrigin
-        ? {
-            '/url': {
-              target: backendOrigin as string,
-              changeOrigin: true,
-              rewrite: (path) => path.replace(/^\/url/, ''),
-            },
-          }
-        : undefined,
+      proxy: {
+        '/url': {
+          target: backendOrigin,
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/url/, '')
+        }
+      }
     },
 
     define: {
