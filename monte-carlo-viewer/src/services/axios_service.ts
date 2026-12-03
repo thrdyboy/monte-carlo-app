@@ -1,8 +1,10 @@
 import axios, { AxiosError } from "axios";
 import type { ApiError } from "../types/api";
 
+const API_BASE = import.meta.env.VITE_BACKEND_URL as string || '';
+
 const axiosInstance = axios.create({
-    baseURL: '/url',
+    baseURL: API_BASE,
     withCredentials: true,
     timeout: 30_000
 })

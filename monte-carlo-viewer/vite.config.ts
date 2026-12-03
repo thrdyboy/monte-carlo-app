@@ -13,11 +13,14 @@ export default defineConfig(({ mode }) => {
 
     server: {
       proxy: {
-        '/url': {
-          target: env.VITE_BACKEND_URL as string,
+        '/api': {
+          target: env.VITE_DEV_PROXY_TARGET as string,
           changeOrigin: true,
-          rewrite: (path) => path.replace(/^\/url/, '')
-        }
+        },
+        '/v1': {
+          target: env.VITE_DEV_PROXY_TARGET as string,
+          changeOrigin: true,
+        },
       }
     },
 

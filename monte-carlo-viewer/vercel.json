@@ -1,8 +1,12 @@
 {
     "rewrites": [
         {
-            "source": "/url/:path*",
-            "destination": "https://api-production-d6251545.up.railway.app/:path*"
+            "source": "/api/:path*",
+            "destination": "https://api-production-d6251545.up.railway.app/api/:path*"
+        },
+        {
+            "source": "/v1/:path*",
+            "destination": "https://api-production-d6251545.up.railway.app/v1/:path*"
         }
     ]
 }
