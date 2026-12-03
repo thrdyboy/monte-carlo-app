@@ -1,4 +1,6 @@
 import os
+import subprocess
+from pathlib import Path
 from typing import Optional
 
 import pandas as pd
@@ -244,5 +246,15 @@ def run_full_pipeline(
 
     artifacts = upload_run_artifacts(output_dir, run_id, resolved_config)
     register_artifacts(artifacts, run_id, resolved_config)
+
+    dbt_dir: Path = Path(__file__).resolve().parents / "transforms" / "dbt"
+
+    if not dbt_dir.exists():
+        raise FileNotFoundError(f"dbt directory not found at: {dbt_dir}")
+
+    subprocess.run(
+        ["dbt", "run", "--project-dir", str(dbt_dir), "--profiles-dir", str(dbt_dir)],
+        check=True,
+    )
 
     return "Pipeline Completed Successfully"
