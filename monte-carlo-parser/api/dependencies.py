@@ -49,12 +49,23 @@ def get_warehouse_engine() -> Engine:
 @lru_cache(maxsize=1)
 def get_s3_client() -> ApiS3ClientProtocol:
     """boto3 S3 client pointed at MinIO (cached)."""
-    endpoint = os.environ.get("MINIO_ENDPOINT", "minio:9000")
+    endpoint = (
+        os.environ.get("MINIO_ENDPOINT")
+        or os.environ.get("S3_ENDPOINT")
+        or "minio:9000"
+    )
+    if endpoint.startswith(("http://", "https://")):
+        formatted_endpoint_url = endpoint
+    else:
+        secure = os.environ.get("MINIO_SECURE", "").lower() in ("1", "true", "yes")
+        scheme = "https" if secure else "http"
+        formatted_endpoint_url = f"{scheme}://{endpoint}"
+
     access = os.environ["MINIO_ROOT_USER"]
     secret = os.environ["MINIO_ROOT_PASSWORD"]
     client: ApiS3ClientProtocol = boto3.client(
         "s3",
-        endpoint_url=endpoint,
+        endpoint_url=formatted_endpoint_url,
         aws_access_key_id=access,
         aws_secret_access_key=secret,
         config=BotoConfig(signature_version="s3v4"),

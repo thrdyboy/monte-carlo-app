@@ -5,11 +5,12 @@ import os
 from typing import Literal, Optional, TypedDict
 from urllib.parse import quote
 
+from botocore.exceptions import ClientError, EndpointConnectionError
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import StreamingResponse
 import pandas as pd
 from pydantic import BaseModel
 from sqlalchemy import text
+from starlette.responses import StreamingResponse
 
 from api.dependencies import get_s3_client, get_warehouse_engine
 
@@ -410,12 +411,36 @@ def stream_minio_object(
     if ".." in object_key.split("/"):
         raise HTTPException(status_code=400, detail="Invalid object key")
 
+    s3 = get_s3_client()
+    try:
+        obj = s3.get_object(Bucket=bucket, Key=object_key)
+    except s3.exceptions.NoSuchKey:
+        raise HTTPException(
+            status_code=404, detail=f"Object not found in storage: {object_key}"
+        )
+    except (ClientError, EndpointConnectionError):
+        raise HTTPException(
+            status_code=502, detail="Failed to fetch image from MinIO"
+        )
+
+    body = obj["Body"]
+
+    def _iter_body() -> Iterator[bytes]:
+        try:
+            while True:
+                chunk = body.read(CHUNK_SIZE)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            body.close()
+
     content_type = _guess_content_type(object_key)
     filename = os.path.basename(object_key)
     disposition = "attachment" if download else "inline"
     headers = {"Content-Disposition": f'{disposition}; filename="{filename}"'}
     return StreamingResponse(
-        _stream_s3_object(bucket, object_key),
+        _iter_body(),
         media_type=content_type,
         headers=headers,
     )

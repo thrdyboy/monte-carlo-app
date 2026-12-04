@@ -4,6 +4,8 @@ import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
+  const proxyTarget: string =
+    env.VITE_DEV_PROXY_TARGET || env.VITE_BACKEND_URL 
 
   return {
     plugins: [
@@ -14,11 +16,11 @@ export default defineConfig(({ mode }) => {
     server: {
       proxy: {
         '/api': {
-          target: env.VITE_DEV_PROXY_TARGET as string,
+          target: proxyTarget,
           changeOrigin: true,
         },
         '/v1': {
-          target: env.VITE_DEV_PROXY_TARGET as string,
+          target: proxyTarget,
           changeOrigin: true,
         },
       }

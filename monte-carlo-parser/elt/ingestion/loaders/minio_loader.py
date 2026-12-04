@@ -1,6 +1,7 @@
 """MinIO loader for persisting raw inputs and plot artifacts."""
 import io
 import os
+import urllib.parse
 from typing import Optional, Protocol, TypedDict
 
 import boto3
@@ -42,15 +43,16 @@ def _get_s3_client(config: Optional[ConfigProtocol] = None) -> S3ClientProtocol:
         "MINIO_ENDPOINT", resolved_config.minio.endpoint or "minio:9000"
     )
 
-    if endpoint.startswith("http://"):
-        endpoint = endpoint[7:]
-    elif endpoint.startswith("https://"):
-        endpoint = endpoint[8:]
+    parsed = urllib.parse.urlparse(endpoint)
+    if parsed.scheme in ("http", "https"):
+        endpoint_url = endpoint
+    else:
+        scheme = "https" if resolved_config.minio.secure else "http"
+        endpoint_url = f"{scheme}://{endpoint}"
 
-    scheme = "https" if resolved_config.minio.secure else "http"
     client: S3ClientProtocol = boto3.client(
         "s3",
-        endpoint_url=f"{scheme}://{endpoint}",
+        endpoint_url=endpoint_url,
         aws_access_key_id=resolved_config.minio.access_key,
         aws_secret_access_key=resolved_config.minio.secret_key,
         config=BotoConfig(signature_version="s3v4"),

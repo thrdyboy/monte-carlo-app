@@ -34,16 +34,22 @@ app = FastAPI(
 )
 
 
-def _get_allowed_origins() -> list[str]:
-    """Read ALLOWED_ORIGINS (comma-separated) from env; fallback to ["*"]."""
-    raw = os.environ.get("ALLOWED_ORIGINS", "")
-    origins = [o.strip() for o in raw.split(",") if o.strip()]
-    return origins or ["*"]
+DEFAULT_ALLOWED_ORIGINS = (
+    "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000"
+)
 
+
+def _get_allowed_origins() -> list[str]:
+    """Read ALLOWED_ORIGINS (comma-separated) from env; fallback to safe local origins."""
+    raw = os.environ.get("ALLOWED_ORIGINS") or DEFAULT_ALLOWED_ORIGINS
+    return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
+
+parsed_origins = _get_allowed_origins()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_get_allowed_origins(),
+    allow_origins=parsed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
