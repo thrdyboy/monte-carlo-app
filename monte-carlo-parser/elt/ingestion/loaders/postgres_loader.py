@@ -10,6 +10,7 @@ from pandas.api.types import (
     is_float_dtype,
     is_integer_dtype,
 )
+from psycopg2.extras import execute_values
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -23,7 +24,7 @@ from sqlalchemy import (
     inspect,
     text,
 )
-from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.engine import Engine
 
 from elt.config.settings import ConfigProtocol, load_config
 from elt.ingestion.loaders.minio_loader import UploadedArtifact
@@ -76,58 +77,69 @@ def _normalize_cell(val: object) -> object:
     return val
 
 
+def _column_to_dbapi_values(series: pd.Series) -> list[object]:
+    """Convert a pandas Series into DBAPI-safe Python values."""
+    if is_datetime64_any_dtype(series.dtype):
+        return [None if pd.isna(v) else v.to_pydatetime() for v in series]
+    if is_bool_dtype(series.dtype):
+        return [None if pd.isna(v) else bool(v) for v in series]
+    if is_integer_dtype(series.dtype):
+        return [None if pd.isna(v) else int(v) for v in series]
+    if is_float_dtype(series.dtype):
+        return [None if pd.isna(v) else float(v) for v in series]
+    return [_normalize_cell(v) for v in series]
+
+
 def _write_dataframe(
-    conn: Connection,
+    engine: Engine,
     df: pd.DataFrame,
     target_schema: str,
     target_table: str,
     if_exists: IfExistsMode,
-    chunksize: int = 1000,
+    chunksize: int = 5000,
 ) -> None:
-    """Write a DataFrame via SQLAlchemy Core (compatible with SQLAlchemy 1.4 and 2.x)."""
+    """Write a DataFrame via SQLAlchemy DDL + psycopg2 execute_values (compatible with Pandas 3.x & SQLAlchemy 1.4/2.x)."""
     quoted_schema = _quote_ident(target_schema)
     quoted_table = _quote_ident(target_table)
-    conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {quoted_schema}"))
 
-    table_exists = inspect(conn).has_table(target_table, schema=target_schema)
-    if table_exists and if_exists == "fail":
-        raise ValueError(f"Table {target_schema}.{target_table} already exists.")
-    if table_exists and if_exists == "replace":
-        conn.execute(text(f"DROP TABLE IF EXISTS {quoted_schema}.{quoted_table}"))
-        table_exists = False
+    with engine.begin() as conn:
+        conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {quoted_schema}"))
 
-    if not table_exists:
-        metadata = MetaData()
-        columns = [
-            Column(str(col), _sqlalchemy_type_for_series(df[col]))
-            for col in df.columns
-        ]
-        table = Table(target_table, metadata, *columns, schema=target_schema)
-        metadata.create_all(conn, tables=[table])
+        table_exists = inspect(conn).has_table(target_table, schema=target_schema)
+        if table_exists and if_exists == "fail":
+            raise ValueError(f"Table {target_schema}.{target_table} already exists.")
+        if table_exists and if_exists == "replace":
+            conn.execute(text(f"DROP TABLE IF EXISTS {quoted_schema}.{quoted_table}"))
+            table_exists = False
+
+        if not table_exists:
+            metadata = MetaData()
+            columns = [
+                Column(str(col), _sqlalchemy_type_for_series(df[col]))
+                for col in df.columns
+            ]
+            table = Table(target_table, metadata, *columns, schema=target_schema)
+            metadata.create_all(conn, tables=[table])
 
     if df.empty:
         return
 
-    col_names = [str(col) for col in df.columns]
-    quoted_cols = ", ".join(_quote_ident(c) for c in col_names)
-    param_keys = [f"c{idx}" for idx in range(len(col_names))]
-    placeholders = ", ".join(f":{k}" for k in param_keys)
-    insert_sql = text(
-        f"INSERT INTO {quoted_schema}.{quoted_table} ({quoted_cols}) "
-        f"VALUES ({placeholders})"
+    quoted_cols = ", ".join(_quote_ident(str(col)) for col in df.columns)
+    insert_sql = (
+        f"INSERT INTO {quoted_schema}.{quoted_table} ({quoted_cols}) VALUES %s"
     )
+    rows = zip(*(_column_to_dbapi_values(df[col]) for col in df.columns))
 
-    records: list[dict[str, object]] = []
-    for row in df.itertuples(index=False, name=None):
-        records.append(
-            {
-                param_keys[idx]: _normalize_cell(val)
-                for idx, val in enumerate(row)
-            }
-        )
-
-    for start in range(0, len(records), chunksize):
-        conn.execute(insert_sql, records[start : start + chunksize])
+    raw_conn = engine.raw_connection()
+    try:
+        with raw_conn.cursor() as cur:
+            execute_values(cur, insert_sql, rows, page_size=max(1, chunksize))
+        raw_conn.commit()
+    except Exception:
+        raw_conn.rollback()
+        raise
+    finally:
+        raw_conn.close()
 
 
 def get_warehouse_engine(
@@ -180,15 +192,14 @@ def load_dataframe_to_postgres(
         df_to_save = df_to_save.reset_index()
 
     try:
-        with engine.begin() as conn:
-            _write_dataframe(
-                conn=conn,
-                df=df_to_save,
-                target_schema=target_schema,
-                target_table=target_table,
-                if_exists=if_exists,
-                chunksize=1000,
-            )
+        _write_dataframe(
+            engine=engine,
+            df=df_to_save,
+            target_schema=target_schema,
+            target_table=target_table,
+            if_exists=if_exists,
+            chunksize=5000,
+        )
         print(
             f"[postgres] Loaded {len(df_to_save)} rows -> "
             f"{target_schema}.{target_table} ({if_exists})"
@@ -282,14 +293,13 @@ def register_artifacts(
         ]
     )
     try:
-        with engine.begin() as conn:
-            _write_dataframe(
-                conn=conn,
-                df=df,
-                target_schema=resolved_config.database.db_schema,
-                target_table="artifacts",
-                if_exists="append",
-            )
+        _write_dataframe(
+            engine=engine,
+            df=df,
+            target_schema=resolved_config.database.db_schema,
+            target_table="artifacts",
+            if_exists="append",
+        )
         print(f"[postgres] Registered {len(df)} artifacts")
     finally:
         engine.dispose()
@@ -364,14 +374,13 @@ def save_run_metrics(
         ]
     )
     try:
-        with engine.begin() as conn:
-            _write_dataframe(
-                conn=conn,
-                df=df,
-                target_schema=resolved_config.database.db_schema,
-                target_table="run_metrics",
-                if_exists="append",
-            )
+        _write_dataframe(
+            engine=engine,
+            df=df,
+            target_schema=resolved_config.database.db_schema,
+            target_table="run_metrics",
+            if_exists="append",
+        )
         print(
             f"[postgres] Saved metrics for {run_id}: "
             f"MAE={mae_val:.2f}, RMSE={rmse_val:.2f}, MAPE={mape_val:.2f}%"

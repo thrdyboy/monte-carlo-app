@@ -3632,6 +3632,11 @@ def run_mc_tma_transform(
 
     # Build daily grid from RAW unshifted observations (identical to baca_data)
     raw_grid = _build_daily_grid(raw_parsed_df, value_col="TMA (m)")
+    if raw_grid.empty or pd.isna(raw_grid.index.max()):
+        raise ValueError(
+            f"No valid historical TMA rows found for run_id={resolved_run_id!r}. "
+            "Ensure raw ingestion (dag_ingest_raw) succeeded before running mc_tma."
+        )
     akhir = pd.Timestamp(raw_grid.index.max())
 
     if fut_df is not None:
